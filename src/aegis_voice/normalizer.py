@@ -50,7 +50,11 @@ def _collapse_spaced_letters(match: re.Match[str]) -> str:
 
 
 def _decode_leet_token(match: re.Match[str]) -> str:
-    return match.group(0).translate(_LEET_TABLE)
+    token = match.group(0)
+    # Only apply leetspeak decoding if the token mixes alphabetic characters with symbols/digits
+    if any(c.isalpha() for c in token) and any(not c.isalpha() for c in token):
+        return token.translate(_LEET_TABLE)
+    return token
 
 
 def deobfuscated_lexical(text: str) -> str:
