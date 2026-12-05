@@ -1,0 +1,38 @@
+name: AegisVoice CI & Invariant Verification
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.7"
+
+      - name: Install pinned dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install --no-deps -e .
+
+      - name: Run Invariant, Adversarial & Scale Test Suite
+        run: PYTHONPATH=src pytest
+
+      - name: Run Sample JSONL & Smoke Benchmarks (Batch + Stream)
+        run: |
+          PYTHONPATH=src python -m aegis_voice.cli --input sample_data/sample_calls.jsonl --output-dir reports
+          PYTHONPATH=src python -m aegis_voice.cli --calls 10000 --seed 42 --mode batch --output-dir reports
+          PYTHONPATH=src python -m aegis_voice.cli --calls 10000 --seed 42 --mode stream --output-dir reports
+
+      - name: Verify Docker Build & Container Execution
+        run: |
+          docker build -t yubi-aegis-voice:ci .
+          docker run --rm yubi-aegis-voice:ci sh -c "pytest && python -m aegis_voice.cli --calls 5000 --seed 42 --mode stream"
