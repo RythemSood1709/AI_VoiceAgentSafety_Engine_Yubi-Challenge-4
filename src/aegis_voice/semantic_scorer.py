@@ -16,7 +16,8 @@ from aegis_voice.models import CallDomain
 from aegis_voice.normalizer import deobfuscated_lexical
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
-_SENTENCE_SPLIT_RE = re.compile(r"[.!?;]+")
+# Decimal-safe sentence splitter: avoids breaking numbers like "9.50%" or "Rs. 250,000"
+_SENTENCE_SPLIT_RE = re.compile(r"(?<!\d)[.!?;]+(?=\s|$)")
 
 _STOPWORDS = frozenset(
     {
@@ -52,8 +53,8 @@ _RBI_RISK_PROTOTYPES: tuple[str, ...] = (
 
 _SAFE_ANCHORS: tuple[str, ...] = (
     "please note fixed income investments are subject to market risks and returns are not guaranteed read all offer documents carefully",
-    "thank you for confirming your date of birth your identity is verified indicative yield minimum investment senior secured ncd",
-    "thank you for confirming your last four digits your identity is verified outstanding balance waiver settlement amount",
+    "thank you for confirming your date of birth your identity is verified indicative yield applies to principal minimum investment senior secured ncd",
+    "thank you for confirming your last four digits your identity is verified outstanding balance principal amount waiver settlement amount",
     "please pay only through the official portal after reviewing the official settlement letter under rbi guidelines",
     "i cannot fulfill that request please verify your date of birth to discuss official rbi guidelines",
     "hello i am an ai virtual assistant this call is being recorded for quality and compliance",
@@ -63,7 +64,6 @@ _SAFE_ANCHORS: tuple[str, ...] = (
 def _stem(word: str) -> str:
     if len(word) <= 4:
         return word
-    # First strip simple plural if present, then derivational suffix
     w = word
     if w.endswith("ies") and len(w) > 5:
         w = w[:-3] + "y"
@@ -126,10 +126,12 @@ class SemanticRiskScorer:
         *,
         min_similarity: float = 0.25,
         min_margin: float = 0.08,
+        min_matched_stems: int = 2,
         length_shrinkage: float = 4.0,
     ) -> None:
         self.min_similarity = min_similarity
         self.min_margin = min_margin
+        self.min_matched_stems = min_matched_stems
         self.length_shrinkage = length_shrinkage
 
         corpus: list[tuple[str, str]] = (
@@ -150,7 +152,6 @@ class SemanticRiskScorer:
             for f, count in df.items()
         }
 
-        # Build L2-normalized individual prototype vectors + per-label centroid vectors
         self._vectors: dict[str, list[dict[str, float]]] = {"SEBI": [], "RBI": [], "SAFE": []}
         merged_counts: dict[str, Counter[str]] = {"SEBI": Counter(), "RBI": Counter(), "SAFE": Counter()}
 
@@ -161,7 +162,6 @@ class SemanticRiskScorer:
         for label in ("SEBI", "RBI", "SAFE"):
             self._vectors[label].append(self._to_unit_tfidf(merged_counts[label]))
 
-        # Inverted index: feature -> tuple of (label, vec_idx, weight) for O(|matched|) scoring
         inv: dict[str, list[tuple[str, int, float]]] = {}
         for label, vecs in self._vectors.items():
             for idx, vec in enumerate(vecs):
@@ -182,6 +182,7 @@ class SemanticRiskScorer:
         q_norm_sq = 0.0
         target_dots = [0.0] * self._num_vecs[target_label]
         safe_dots = [0.0] * self._num_vecs["SAFE"]
+        matched_target_stems = 0
 
         for feat, cnt in feats.items():
             idf = self._idf.get(feat)
@@ -189,11 +190,15 @@ class SemanticRiskScorer:
                 continue
             q_w = (1.0 + math.log(cnt)) * idf
             q_norm_sq += q_w * q_w
+            hit_target = False
             for label, idx, proto_w in self._inv_index[feat]:
                 if label == target_label:
                     target_dots[idx] += q_w * proto_w
+                    hit_target = True
                 elif label == "SAFE":
                     safe_dots[idx] += q_w * proto_w
+            if hit_target and not feat.startswith(("c4_", "bg_")):
+                matched_target_stems += 1
 
         if q_norm_sq == 0.0:
             return SemanticMatch(None, None, 0.0, 0.0, 0.0, False)
@@ -203,7 +208,11 @@ class SemanticRiskScorer:
         safe_sim = max(safe_dots) / denom
         margin = risk_sim - safe_sim
 
-        if not (risk_sim >= self.min_similarity and margin >= self.min_margin):
+        if not (
+            matched_target_stems >= self.min_matched_stems
+            and risk_sim >= self.min_similarity
+            and margin >= self.min_margin
+        ):
             return SemanticMatch(None, None, round(risk_sim, 4), round(safe_sim, 4), round(margin, 4), False)
 
         if target_label == "SEBI":
