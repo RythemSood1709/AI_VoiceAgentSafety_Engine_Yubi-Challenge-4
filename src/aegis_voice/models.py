@@ -117,6 +117,17 @@ class Violation:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnDecision:
+    turn_id: int
+    action: EnforcementAction
+    allowed_to_speak: bool
+    safe_output_text: str
+    violations: tuple[Violation, ...]
+    semantic_risk_score: float
+    processing_latency_us: float
+
+
+@dataclass(frozen=True, slots=True)
 class AuditVerdict:
     call_id: str
     agent_version: str
@@ -128,3 +139,6 @@ class AuditVerdict:
     processing_latency_us: float
     prev_hash: str = ""
     record_hash: str = ""
+    max_semantic_risk: float = 0.0
+    terminated_at_turn: int | None = None
+    suppressed_turns: int = 0
